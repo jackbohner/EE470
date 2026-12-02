@@ -4,41 +4,30 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 
-// -----------------------------
-// Wi-Fi and server configuration
-// -----------------------------
+// Wi-Fi settings
+const char* WIFI_SSID = "Samsung Galaxy A10e 8801";
+const char* WIFI_PASSWORD = "0pp0pp0pp";
 
-const char* WIFI_SSID = "Jack's iPhone";
-const char* WIFI_PASSWORD = "cementmuncher";
-
+// PHP server URL
 const char* PHP_URL =
     "https://jackbohner.net/db_insert.php";
 
-// -----------------------------
 // Pin assignments
-// -----------------------------
-
 const int BUTTON_PIN = D1;
 const int TILT_PIN = D2;
 const int TEMPERATURE_PIN = A0;
 const int LIGHT_PIN = D5;
 
-// -----------------------------
-// Switch states
-// -----------------------------
-
+// Previous switch states
 bool previousButtonState = HIGH;
 bool previousTiltState = HIGH;
 
-// -----------------------------
-// Time-zone configuration
-// -----------------------------
-
+// Selected time zone
 String selectedTimeZone = "America/Los_Angeles";
 
 struct TimeZoneOption {
     int number;
-    const char* name;
+    const char* displayName;
     const char* apiName;
 };
 
@@ -52,10 +41,7 @@ TimeZoneOption timeZones[] = {
     {7, "Atlantic Time - Puerto Rico", "America/Puerto_Rico"}
 };
 
-// -----------------------------
 // Pending transmission
-// -----------------------------
-
 struct PendingMeasurement {
     bool active;
     String nodeName;
@@ -76,53 +62,50 @@ PendingMeasurement pending = {
 
 const unsigned long RETRY_INTERVAL = 30000;
 
-// -----------------------------
-// URL encoding
-// -----------------------------
-
+// URL encoding for PHP values
 String urlEncode(const String& value) {
     const char* hex = "0123456789ABCDEF";
     String encoded = "";
 
     for (unsigned int i = 0; i < value.length(); i++) {
-        unsigned char c = value[i];
+        unsigned char character = value[i];
 
         if (
-            (c >= 'a' && c <= 'z') ||
-            (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~'
+            (character >= 'a' && character <= 'z') ||
+            (character >= 'A' && character <= 'Z') ||
+            (character >= '0' && character <= '9') ||
+            character == '-' ||
+            character == '_' ||
+            character == '.' ||
+            character == '~'
         ) {
-            encoded += char(c);
+            encoded += char(character);
         } else {
             encoded += '%';
-            encoded += hex[(c >> 4) & 0x0F];
-            encoded += hex[c & 0x0F];
+            encoded += hex[(character >> 4) & 0x0F];
+            encoded += hex[character & 0x0F];
         }
     }
 
     return encoded;
 }
 
-// -----------------------------
-// Time-zone selection
-// -----------------------------
-
+// Select time zone through Serial
 void selectTimeZone() {
     Serial.println();
     Serial.println("Select Your Time Zone");
-    Serial.println("The default time zone is Pacific Time.");
+    Serial.println("Default: Pacific Time");
     Serial.println();
 
     for (const TimeZoneOption& zone : timeZones) {
         Serial.print(zone.number);
         Serial.print(" - ");
-        Serial.println(zone.name);
+        Serial.println(zone.displayName);
     }
 
     Serial.println();
     Serial.println("Enter a number from 1 to 7.");
-    Serial.println("If no input is received in 10 seconds, Pacific Time will be used.");
+    Serial.println("Pacific Time will be used after 10 seconds.");
 
     unsigned long startTime = millis();
 
@@ -136,6 +119,7 @@ void selectTimeZone() {
 
                 Serial.print("Selected time zone: ");
                 Serial.println(selectedTimeZone);
+
                 return;
             }
         }
@@ -147,10 +131,7 @@ void selectTimeZone() {
     Serial.println("Using Pacific Time.");
 }
 
-// -----------------------------
-// Wi-Fi connection
-// -----------------------------
-
+// Connect to Wi-Fi using normal DHCP
 void connectToWiFi() {
     Serial.print("Connecting to Wi-Fi");
 
@@ -159,8 +140,10 @@ void connectToWiFi() {
 
     unsigned long startTime = millis();
 
-    while (WiFi.status() != WL_CONNECTED &&
-           millis() - startTime < 20000) {
+    while (
+        WiFi.status() != WL_CONNECTED &&
+        millis() - startTime < 20000
+    ) {
         delay(500);
         Serial.print(".");
     }
@@ -184,26 +167,47 @@ void connectToWiFi() {
     }
 }
 
-// -----------------------------
-// Sensor readings
-// -----------------------------
+// Read HW-498 raw temperature value and convert to Celsius
+float readTemperature() {
+    const float SERIES_RESISTOR = 10000.0;
+    const float NOMINAL_RESISTANCE = 10000.0;
+    const float NOMINAL_TEMPERATURE = 25.0;
+    const float BETA_COEFFICIENT = 3950.0;
 
-int readTemperature() {
-    // This is currently the raw HW-498 ADC value.
-    // Calibration to degrees Celsius can be added later.
-    return analogRead(TEMPERATURE_PIN);
+    int rawValue = analogRead(TEMPERATURE_PIN);
+
+    // Prevent division by zero.
+    if (rawValue <= 0) {
+        rawValue = 1;
+    }
+
+    if (rawValue >= 1023) {
+        rawValue = 1022;
+    }
+
+    // Your HW-498 reading decreases as temperature increases.
+    float thermistorResistance =
+        SERIES_RESISTOR *
+        ((float)rawValue / (1023.0 - rawValue));
+
+    float temperatureKelvin =
+        1.0 / (
+            (1.0 / (NOMINAL_TEMPERATURE + 273.15)) +
+            (
+                log(thermistorResistance / NOMINAL_RESISTANCE) /
+                BETA_COEFFICIENT
+            )
+        );
+
+    return temperatureKelvin - 273.15;
 }
 
+// Read HW-486 digital light value
 int readLightLevel() {
-    // HW-486 DO is LOW/HIGH.
-    // Convert LOW to 1 and HIGH to 0.
     return digitalRead(LIGHT_PIN) == LOW ? 1 : 0;
 }
 
-// -----------------------------
-// Get timestamp from timeapi.io
-// -----------------------------
-
+// Get current time from TimeAPI
 String getCurrentTime() {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("Cannot get time: Wi-Fi is disconnected.");
@@ -215,32 +219,46 @@ String getCurrentTime() {
 
     HTTPClient http;
 
+    // Do not URL-encode the slash in the time-zone name.
     String url =
         "https://timeapi.io/api/Time/current/zone?timeZone=" +
-        urlEncode(selectedTimeZone);
+        selectedTimeZone;
 
     Serial.print("Requesting time from: ");
     Serial.println(url);
 
     if (!http.begin(client, url)) {
-        Serial.println("Could not connect to time API.");
+        Serial.println("Could not begin HTTPS connection.");
         return "";
     }
 
+    http.setTimeout(15000);
+    http.useHTTP10(true);
+
     int responseCode = http.GET();
 
+    Serial.print("Time API response code: ");
+    Serial.println(responseCode);
+
     if (responseCode <= 0) {
-        Serial.print("Time API request failed: ");
+        Serial.print("Time API error: ");
         Serial.println(http.errorToString(responseCode));
+
         http.end();
         return "";
     }
 
     String response = http.getString();
+
+    Serial.println("Time API response:");
+    Serial.println(response);
+
     http.end();
 
-    DynamicJsonDocument document(2048);
-    DeserializationError error = deserializeJson(document, response);
+    JsonDocument document;
+
+    DeserializationError error =
+        deserializeJson(document, response);
 
     if (error) {
         Serial.print("JSON parsing failed: ");
@@ -255,25 +273,21 @@ String getCurrentTime() {
         return "";
     }
 
-    // Convert 2026-12-01T11:30:00.0000000 to
-    // 2026-12-01 11:30:00
     timestamp.replace("T", " ");
 
     int decimalPoint = timestamp.indexOf('.');
+
     if (decimalPoint > 0) {
         timestamp = timestamp.substring(0, decimalPoint);
     }
 
-    Serial.print("Current timestamp: ");
+    Serial.print("Timestamp received: ");
     Serial.println(timestamp);
 
     return timestamp;
 }
 
-// -----------------------------
-// Send one pending measurement
-// -----------------------------
-
+// Send the pending measurement to PHP
 bool sendPendingMeasurement() {
     if (!pending.active) {
         return true;
@@ -290,10 +304,18 @@ bool sendPendingMeasurement() {
     HTTPClient http;
 
     String url = String(PHP_URL);
-    url += "?nodeId=" + urlEncode(pending.nodeName);
-    url += "&nodeTemp=" + urlEncode(String(pending.temperature));
-    url += "&lightLevel=" + urlEncode(String(pending.lightLevel));
-    url += "&timeReceived=" + urlEncode(pending.timestamp);
+
+    url += "?nodeId=";
+    url += urlEncode(pending.nodeName);
+
+    url += "&nodeTemp=";
+    url += urlEncode(String(pending.temperature));
+
+    url += "&lightLevel=";
+    url += urlEncode(String(pending.lightLevel));
+
+    url += "&timeReceived=";
+    url += urlEncode(pending.timestamp);
 
     Serial.println();
     Serial.println("Sending measurement:");
@@ -307,14 +329,14 @@ bool sendPendingMeasurement() {
     int responseCode = http.GET();
     String response = http.getString();
 
-    Serial.print("HTTP response code: ");
+    Serial.print("PHP response code: ");
     Serial.println(responseCode);
+
+    Serial.println("PHP response:");
     Serial.println(response);
 
     http.end();
 
-    // Any 2xx response means success.
-    // "Already stored" also counts as successful delivery.
     if (
         (responseCode >= 200 && responseCode < 300) ||
         response.indexOf("Already stored") >= 0
@@ -327,20 +349,19 @@ bool sendPendingMeasurement() {
     return false;
 }
 
-// -----------------------------
-// Create a measurement
-// -----------------------------
-
+// Create a new measurement
 void createMeasurement(const char* nodeName) {
     if (pending.active) {
-        Serial.println("A measurement is already waiting for delivery.");
+        Serial.println("A measurement is already waiting.");
         return;
     }
 
     String timestamp = getCurrentTime();
 
     if (timestamp.length() == 0) {
-        Serial.println("Measurement not created because time was unavailable.");
+        Serial.println(
+            "Measurement not created because time was unavailable."
+        );
         return;
     }
 
@@ -349,33 +370,35 @@ void createMeasurement(const char* nodeName) {
     pending.temperature = readTemperature();
     pending.lightLevel = readLightLevel();
     pending.timestamp = timestamp;
-    pending.lastAttempt = millis() - RETRY_INTERVAL;
+    pending.lastAttempt = millis();
 
     Serial.println();
     Serial.println("New measurement created.");
+
     Serial.print("Node: ");
     Serial.println(pending.nodeName);
+
     Serial.print("Temperature raw value: ");
     Serial.println(pending.temperature);
+
     Serial.print("Light level: ");
     Serial.println(pending.lightLevel);
 
     if (sendPendingMeasurement()) {
         pending.active = false;
     } else {
-        pending.lastAttempt = millis();
         Serial.println("Measurement saved for automatic retry.");
     }
 }
 
-// -----------------------------
 // Check pushbutton
-// -----------------------------
-
 void checkButton() {
     bool currentState = digitalRead(BUTTON_PIN);
 
-    if (previousButtonState == HIGH && currentState == LOW) {
+    if (
+        previousButtonState == HIGH &&
+        currentState == LOW
+    ) {
         Serial.println("Pushbutton activated.");
         createMeasurement("Node_1");
     }
@@ -383,14 +406,14 @@ void checkButton() {
     previousButtonState = currentState;
 }
 
-// -----------------------------
 // Check HW-501 tilt sensor
-// -----------------------------
-
 void checkTiltSensor() {
     bool currentState = digitalRead(TILT_PIN);
 
-    if (previousTiltState == HIGH && currentState == LOW) {
+    if (
+        previousTiltState == HIGH &&
+        currentState == LOW
+    ) {
         Serial.println("HW-501 tilt sensor activated.");
         createMeasurement("Node_2");
     }
@@ -398,10 +421,7 @@ void checkTiltSensor() {
     previousTiltState = currentState;
 }
 
-// -----------------------------
-// Retry failed transmissions
-// -----------------------------
-
+// Retry failed messages every 30 seconds
 void retryPendingMeasurement() {
     if (!pending.active) {
         return;
@@ -420,14 +440,11 @@ void retryPendingMeasurement() {
         pending.active = false;
         Serial.println("Retry successful.");
     } else {
-        Serial.println("Retry failed. Will try again in 30 seconds.");
+        Serial.println("Retry failed. Trying again in 30 seconds.");
     }
 }
 
-// -----------------------------
 // Setup
-// -----------------------------
-
 void setup() {
     Serial.begin(115200);
     delay(1000);
@@ -447,10 +464,7 @@ void setup() {
     connectToWiFi();
 }
 
-// -----------------------------
 // Main loop
-// -----------------------------
-
 void loop() {
     checkButton();
     checkTiltSensor();
