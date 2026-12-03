@@ -5,8 +5,13 @@
 #include <ArduinoJson.h>
 
 // Wi-Fi settings
+<<<<<<< HEAD
 const char* WIFI_SSID = "Jack's iPhone";
 const char* WIFI_PASSWORD = "cementmuncher";
+=======
+const char* WIFI_SSID = "Samsung Galaxy A10e 8801";
+const char* WIFI_PASSWORD = "0pp0pp0pp";
+>>>>>>> 119679ba3e3d10e5df1e59c77bbf81242641fe72
 
 // PHP server URL
 const char* PHP_URL =
